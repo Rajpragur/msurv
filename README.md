@@ -68,9 +68,9 @@ float scale. Two kernels:
 
 | Shape | float32 | int8 fma | int8 sdot | sdot + threads | Best speedup |
 |---|---|---|---|---|---|
-| 1024x1024 | 0.579 ms | 0.064 ms | 0.020 ms | 0.020 ms (1 thread) | 29.6x |
-| 2048x2048 | 1.926 ms | 0.242 ms | 0.074 ms | 0.074 ms (4 threads) | 26.1x |
-| 4096x4096 | 8.244 ms | 0.992 ms | 0.355 ms | 0.186 ms (10 threads) | 44.4x |
+| 1024x1024 | 0.618 ms | 0.073 ms | 0.022 ms | 0.021 ms (1 thread) | 29.0x |
+| 2048x2048 | 1.934 ms | 0.257 ms | 0.082 ms | 0.073 ms (4 threads) | 26.6x |
+| 4096x4096 | 8.015 ms | 1.057 ms | 0.358 ms | 0.181 ms (10 threads) | 44.2x |
 
 Memory drops 3.56x at every size: 64 MiB of float32 weights become 18 MiB
 (int8 weights plus the float scales).
@@ -78,6 +78,35 @@ Memory drops 3.56x at every size: 64 MiB of float32 weights become 18 MiB
 Relative error against the float32 result is 0.5% for the fma kernel and 0.8%
 for sdot. sdot is slightly worse because the activations are quantized too, which
 is the trade being made for the speed.
+
+## int4 is a memory win, not a speed win
+
+I added 4-bit quantization expecting it to be roughly twice as fast as int8,
+since it reads half the bytes. Two nibbles pack into one byte, and unpacking is
+a shift and a mask before the same `vdotq_s32` runs.
+
+It did not work out that way:
+
+| Shape | int8 sdot | int4 sdot | int8 error | int4 error | int8 MiB | int4 MiB |
+|---|---|---|---|---|---|---|
+| 1024x1024 | 0.021 ms | 0.022 ms | 0.0071 | 0.0933 | 1.125 | 0.625 |
+| 2048x2048 | 0.073 ms | 0.076 ms | 0.0074 | 0.0971 | 4.500 | 2.500 |
+| 4096x4096 | 0.181 ms | 0.149 ms | 0.0076 | 0.0963 | 18.000 | 10.000 |
+
+Only the largest size gets faster, and accuracy is thirteen times worse
+everywhere. Measuring the achieved bandwidth explains it:
+
+```
+4096x4096, single thread
+  int8   0.353 ms   53.5 GB/s
+  int4   0.392 ms   26.7 GB/s
+```
+
+int4 reads half as many bytes but sustains half the bandwidth, so the wall clock
+barely moves. The nibble unpacking costs almost exactly what the smaller reads
+save. It is still worth having when a model would otherwise not fit in memory at
+all, which is the real reason 4-bit exists, but it is not a general speedup and I
+am not going to present it as one.
 
 ## Thread count is not just "use all the cores"
 
@@ -162,7 +191,7 @@ model.
 
 ```bash
 pytest                      # 33 Python tests
-./cpp/build/test_quant      # C++ tests
+./cpp/build/test_quant      # 14 C++ tests
 ```
 
 Kernels are checked against reference implementations, the naive and optimised
@@ -191,7 +220,8 @@ now asserts that the wrong ordering produces a different answer.
   requests at different decode positions share a forward pass.
 - Attention builds the full score matrix, so long contexts run out of memory
   before they run out of compute.
-- Only int8. No 4-bit path yet.
+- int4 exists but only pays for itself on large matrices, and the accuracy cost
+  is steep. int8 is the sensible default.
 - Benchmarked on one machine. M-series Pro, Max and Ultra chips have very
   different memory bandwidth and core counts, and the threading heuristic in
   particular will need different numbers there.
@@ -199,6 +229,7 @@ now asserts that the wrong ordering produces a different answer.
 ## Next
 
 - Load GGUF checkpoints so real models can run through this
-- 4-bit quantization, where compute rather than bandwidth becomes the limit
 - A fused attention kernel that avoids materialising the score matrix
 - Continuous batching in the engine
+- Try `vusdotq_s32` and wider unrolling to see if the int4 unpack cost can be
+  hidden behind the loads

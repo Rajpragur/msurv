@@ -178,6 +178,97 @@ void test_suggested_threads_is_sane() {
     assert(msurv::suggested_threads(4096, 4096) == msurv::hardware_threads());
 }
 
+void test_int4_roundtrip() {
+    const std::size_t rows = 8;
+    const std::size_t cols = 256;
+
+    const std::vector<float> values = random_values(rows * cols, 31);
+    const msurv::QuantizedMatrix4 matrix = msurv::quantize_int4(values, rows, cols);
+
+    assert(matrix.weights.size() == rows * cols / 2);
+    assert(matrix.scales.size() == rows * cols / msurv::kGroupSize);
+
+    std::vector<float> restored(rows * cols);
+    msurv::dequantize_int4(matrix, restored);
+
+    assert(max_error(values, restored) < 0.4f);
+}
+
+void test_int4_halves_int8_memory() {
+    const std::size_t rows = 64;
+    const std::size_t cols = 512;
+
+    const std::vector<float> values = random_values(rows * cols, 32);
+    const msurv::QuantizedMatrix q8 = msurv::quantize_int8(values, rows, cols);
+    const msurv::QuantizedMatrix4 q4 = msurv::quantize_int4(values, rows, cols);
+
+    assert(q4.bytes() < q8.bytes());
+    assert(q4.bytes() * 6 < rows * cols * sizeof(float));
+}
+
+void test_int4_matvec_is_usable() {
+    const std::size_t rows = 64;
+    const std::size_t cols = 512;
+
+    const std::vector<float> weights = random_values(rows * cols, 33);
+    const std::vector<float> vector = random_values(cols, 34);
+
+    std::vector<float> reference(rows);
+    msurv::matvec_f32(weights, vector, reference, rows, cols);
+
+    const msurv::QuantizedMatrix4 matrix = msurv::quantize_int4(weights, rows, cols);
+    std::vector<std::int8_t> vector_scratch(cols);
+    std::vector<float> scale_scratch(cols / msurv::kGroupSize);
+    std::vector<float> candidate(rows);
+    msurv::matvec_int4_sdot(matrix, vector, candidate, vector_scratch, scale_scratch);
+
+    assert(relative_error(reference, candidate) < 0.20f);
+}
+
+void test_int4_is_less_accurate_than_int8() {
+    const std::size_t rows = 64;
+    const std::size_t cols = 512;
+
+    const std::vector<float> weights = random_values(rows * cols, 35);
+    const std::vector<float> vector = random_values(cols, 36);
+
+    std::vector<float> reference(rows);
+    msurv::matvec_f32(weights, vector, reference, rows, cols);
+
+    std::vector<std::int8_t> vector_scratch(cols);
+    std::vector<float> scale_scratch(cols / msurv::kGroupSize);
+
+    const msurv::QuantizedMatrix q8 = msurv::quantize_int8(weights, rows, cols);
+    std::vector<float> out8(rows);
+    msurv::matvec_int8_sdot(q8, vector, out8, vector_scratch, scale_scratch);
+
+    const msurv::QuantizedMatrix4 q4 = msurv::quantize_int4(weights, rows, cols);
+    std::vector<float> out4(rows);
+    msurv::matvec_int4_sdot(q4, vector, out4, vector_scratch, scale_scratch);
+
+    assert(relative_error(reference, out8) < relative_error(reference, out4));
+}
+
+void test_int4_threaded_matches_single_thread() {
+    const std::size_t rows = 256;
+    const std::size_t cols = 256;
+
+    const std::vector<float> weights = random_values(rows * cols, 37);
+    const std::vector<float> vector = random_values(cols, 38);
+    const msurv::QuantizedMatrix4 matrix = msurv::quantize_int4(weights, rows, cols);
+
+    std::vector<std::int8_t> vector_scratch(cols);
+    std::vector<float> scale_scratch(cols / msurv::kGroupSize);
+
+    std::vector<float> single(rows);
+    msurv::matvec_int4_sdot(matrix, vector, single, vector_scratch, scale_scratch);
+
+    std::vector<float> threaded(rows);
+    msurv::matvec_int4_sdot_threaded(matrix, vector, threaded, vector_scratch, scale_scratch, 4);
+
+    assert(max_error(single, threaded) < 1e-4f);
+}
+
 }  // namespace
 
 int main() {
@@ -190,6 +281,11 @@ int main() {
     test_sdot_matches_float();
     test_sdot_threaded_matches_single_thread();
     test_suggested_threads_is_sane();
+    test_int4_roundtrip();
+    test_int4_halves_int8_memory();
+    test_int4_matvec_is_usable();
+    test_int4_is_less_accurate_than_int8();
+    test_int4_threaded_matches_single_thread();
 
     std::cout << "quantization tests passed\n";
 }

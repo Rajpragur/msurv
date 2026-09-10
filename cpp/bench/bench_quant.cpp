@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <iomanip>
 #include <iostream>
@@ -50,10 +52,24 @@ void report(std::size_t rows, std::size_t cols, int repeats) {
     const std::vector<float> weights = random_values(rows * cols, 11);
     const std::vector<float> vector = random_values(cols, 12);
     const msurv::QuantizedMatrix matrix = msurv::quantize_int8(weights, rows, cols);
+    const msurv::QuantizedMatrix4 matrix4 = msurv::quantize_int4(weights, rows, cols);
 
     std::vector<float> out(rows);
+    std::vector<float> reference(rows);
     std::vector<std::int8_t> vector_scratch(cols);
     std::vector<float> scale_scratch(cols / msurv::kGroupSize);
+
+    msurv::matvec_f32(weights, vector, reference, rows, cols);
+
+    auto relative = [&](const std::vector<float>& candidate) {
+        double numerator = 0.0;
+        double denominator = 0.0;
+        for (std::size_t i = 0; i < rows; ++i) {
+            numerator += (reference[i] - candidate[i]) * (reference[i] - candidate[i]);
+            denominator += reference[i] * reference[i];
+        }
+        return std::sqrt(numerator / denominator);
+    };
 
     const unsigned threads = msurv::suggested_threads(rows, cols);
 
@@ -67,8 +83,21 @@ void report(std::size_t rows, std::size_t cols, int repeats) {
         },
         repeats);
 
+    std::vector<float> out8(rows);
+    msurv::matvec_int8_sdot(matrix, vector, out8, vector_scratch, scale_scratch);
+
+    const double sdot4 = time_ms(
+        [&] {
+            msurv::matvec_int4_sdot_threaded(matrix4, vector, out, vector_scratch, scale_scratch, threads);
+        },
+        repeats);
+
+    std::vector<float> out4(rows);
+    msurv::matvec_int4_sdot(matrix4, vector, out4, vector_scratch, scale_scratch);
+
     const double float_mib = static_cast<double>(rows * cols * sizeof(float)) / (1024.0 * 1024.0);
     const double quant_mib = static_cast<double>(matrix.bytes()) / (1024.0 * 1024.0);
+    const double quant4_mib = static_cast<double>(matrix4.bytes()) / (1024.0 * 1024.0);
 
     std::cout << std::fixed << std::setprecision(3);
     std::cout << rows << "x" << cols << "\n";
@@ -77,8 +106,14 @@ void report(std::size_t rows, std::size_t cols, int repeats) {
     std::cout << "  int8 neon sdot          " << sdot << " ms  (" << f32 / sdot << "x)\n";
     std::cout << "  int8 neon sdot x" << threads << "       " << threaded << " ms  ("
               << f32 / threaded << "x)\n";
-    std::cout << "  memory                  " << float_mib << " MiB -> " << quant_mib << " MiB  ("
-              << float_mib / quant_mib << "x smaller)\n\n";
+    std::cout << "  int4 neon sdot x" << threads << "       " << sdot4 << " ms  ("
+              << f32 / sdot4 << "x)\n";
+    std::cout << std::setprecision(4);
+    std::cout << "  relative error          int8 " << relative(out8) << "   int4 "
+              << relative(out4) << "\n";
+    std::cout << std::setprecision(3);
+    std::cout << "  memory                  " << float_mib << " MiB -> int8 " << quant_mib
+              << " MiB -> int4 " << quant4_mib << " MiB\n\n";
 }
 
 }  // namespace
