@@ -1,0 +1,23 @@
+threads available: 10
+
+1024x1024
+  float32                 0.579 ms
+  int8 neon fma           0.064 ms  (8.988x)
+  int8 neon sdot          0.020 ms  (29.628x)
+  int8 neon sdot x1       0.020 ms  (29.565x)
+  memory                  4.000 MiB -> 1.125 MiB  (3.556x smaller)
+
+2048x2048
+  float32                 1.926 ms
+  int8 neon fma           0.242 ms  (7.941x)
+  int8 neon sdot          0.074 ms  (25.966x)
+  int8 neon sdot x4       0.074 ms  (26.083x)
+  memory                  16.000 MiB -> 4.500 MiB  (3.556x smaller)
+
+4096x4096
+  float32                 8.244 ms
+  int8 neon fma           0.992 ms  (8.309x)
+  int8 neon sdot          0.355 ms  (23.220x)
+  int8 neon sdot x10       0.186 ms  (44.432x)
+  memory                  64.000 MiB -> 18.000 MiB  (3.556x smaller)
+
