@@ -1,0 +1,16 @@
+[project]
+name = "msurv"
+version = "0.1.0"
+description = "Metal-accelerated LLM inference primitives and a KV-cache serving engine for Apple silicon"
+requires-python = ">=3.10"
+dependencies = ["mlx>=0.20"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["msurv"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
