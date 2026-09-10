@@ -3,11 +3,8 @@
 Metal GPU kernels and NEON int8 quantization for running small language models
 on Apple silicon.
 
-I started this because inference on my M4 Air was slow and I did not understand
-why. Most of the advice online is written for CUDA, and the parts that matter on
-a Mac (unified memory, Metal dispatch cost, the split between performance and
-efficiency cores) are usually skipped. So I wrote the kernels myself and measured
-every step instead of guessing.
+I started this because inference on my M4 Air was slow and I did not understand why. Most of the advice online is written for **CUDA**, and the parts that matter on a Mac (unified memory, Metal dispatch cost, the split between performance and
+efficiency cores) are usually skipped. So I wrote the kernels myself and measured every step instead of guessing.
 
 Two halves:
 
