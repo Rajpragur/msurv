@@ -1,0 +1,100 @@
+{
+  "hardware": {
+    "chip": "Apple M4",
+    "cores": "10",
+    "memory_gb": 16,
+    "macos": "27.0",
+    "device": "Device(gpu, 0)"
+  },
+  "roofline": {
+    "copy_bandwidth_gb_s": 45.3,
+    "dispatch_overhead_ms": 0.1724,
+    "note": "elementwise kernels are bounded by this copy bandwidth, so fusion (fewer dispatches) beats micro-tuning"
+  },
+  "rms_norm": {
+    "512x512": {
+      "v1_scalar_ms": 0.2196,
+      "v2_simd_float4_ms": 0.2056,
+      "mlx_builtin_ms": 0.2836,
+      "v2_vs_v1": 1.07,
+      "v2_vs_mlx": 1.38,
+      "v2_bandwidth_gb_s": 10.2
+    },
+    "1024x1024": {
+      "v1_scalar_ms": 0.3442,
+      "v2_simd_float4_ms": 0.2935,
+      "mlx_builtin_ms": 0.7062,
+      "v2_vs_v1": 1.17,
+      "v2_vs_mlx": 2.41,
+      "v2_bandwidth_gb_s": 28.6
+    },
+    "2048x2048": {
+      "v1_scalar_ms": 0.7758,
+      "v2_simd_float4_ms": 0.595,
+      "mlx_builtin_ms": 1.5059,
+      "v2_vs_v1": 1.3,
+      "v2_vs_mlx": 2.53,
+      "v2_bandwidth_gb_s": 56.4
+    }
+  },
+  "silu_gate": {
+    "512x512": {
+      "v1_scalar_ms": 0.22,
+      "v2_float4_fastmath_ms": 0.2176,
+      "mlx_builtin_ms": 0.2205,
+      "v2_vs_v1": 1.01,
+      "v2_vs_mlx": 1.01,
+      "v2_bandwidth_gb_s": 14.5
+    },
+    "1024x1024": {
+      "v1_scalar_ms": 0.359,
+      "v2_float4_fastmath_ms": 0.3587,
+      "mlx_builtin_ms": 0.4787,
+      "v2_vs_v1": 1.0,
+      "v2_vs_mlx": 1.33,
+      "v2_bandwidth_gb_s": 35.1
+    },
+    "2048x2048": {
+      "v1_scalar_ms": 0.801,
+      "v2_float4_fastmath_ms": 0.8388,
+      "mlx_builtin_ms": 1.6289,
+      "v2_vs_v1": 0.95,
+      "v2_vs_mlx": 1.94,
+      "v2_bandwidth_gb_s": 60.0
+    }
+  },
+  "fusion": {
+    "512x512": {
+      "fused_one_dispatch_ms": 0.211,
+      "two_custom_kernels_ms": 0.2318,
+      "mlx_chain_ms": 0.3255,
+      "fused_vs_two_kernels": 1.1,
+      "fused_vs_mlx": 1.54
+    },
+    "1024x1024": {
+      "fused_one_dispatch_ms": 0.3582,
+      "two_custom_kernels_ms": 0.4327,
+      "mlx_chain_ms": 0.8542,
+      "fused_vs_two_kernels": 1.21,
+      "fused_vs_mlx": 2.38
+    },
+    "2048x2048": {
+      "fused_one_dispatch_ms": 0.8197,
+      "two_custom_kernels_ms": 1.1713,
+      "mlx_chain_ms": 2.8385,
+      "fused_vs_two_kernels": 1.43,
+      "fused_vs_mlx": 3.46
+    }
+  },
+  "prefix_cache": {
+    "shared_prefix_tokens": 64,
+    "cold_ttft_ms": 1.11,
+    "warm_ttft_ms": 0.72,
+    "ttft_speedup": 1.54
+  },
+  "throughput": {
+    "prompt_tokens": 32,
+    "generated_tokens": 24,
+    "median_tokens_per_second": 1027.4
+  }
+}
