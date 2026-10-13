@@ -263,8 +263,8 @@ def rope(x, theta=10000.0):
 
 
 def _rope_at_offset(x, theta, offset):
-    seq_len, head_dim = x.shape
-    total_pairs = seq_len * (head_dim // 2)
+    seq_len, head_dim = x.shape[-2:]
+    total_pairs = (x.size // head_dim) * (head_dim // 2)
     group = min(256, total_pairs)
     grid = ((total_pairs + group - 1) // group) * group
     return _rope_kernel(
