@@ -76,17 +76,18 @@ class _Layer:
         self.up = weight("mlp.up_proj", (ffn, width))
         self.down = weight("mlp.down_proj", (width, ffn))
 
-    def _attention(self, query, keys, values, offset):
-        c = self.config
-        # Broadcast one key/value head across its group of query heads.
+    def _attention(self, query, keys, values):
         count = query.shape[1]
-        query = query.reshape(c.kv_heads, c.heads // c.kv_heads, count, c.head_dim)
-        scores = (query @ keys.transpose(1, 2, 0)[:, None]) * (1 / math.sqrt(c.head_dim))
-        if count > 1:
-            allowed = mx.arange(keys.shape[0])[None, :] <= mx.arange(offset, offset + count)[:, None]
-            scores = mx.where(allowed, scores, -float("inf"))
-        context = mx.softmax(scores, axis=-1) @ values.transpose(1, 0, 2)[:, None]
-        return context.reshape(c.heads, count, c.head_dim).transpose(1, 0, 2).reshape(count, c.width)
+        # MLX handles grouped heads and applies its causal mask at the right edge
+        # of the KV sequence, so a multi-token append can see the cached prefix.
+        context = mx.fast.scaled_dot_product_attention(
+            query[None, ...],
+            keys.transpose(1, 0, 2)[None, ...],
+            values.transpose(1, 0, 2)[None, ...],
+            scale=1 / math.sqrt(self.config.head_dim),
+            mask="causal" if count > 1 else None,
+        )
+        return context[0].transpose(1, 0, 2).reshape(count, self.config.width)
 
     def __call__(self, x, cache):
         c = self.config
@@ -101,7 +102,7 @@ class _Layer:
         if cache is not None:
             keys, values = cache.extend(keys, values)
 
-        x = x + self._attention(query, keys, values, offset) @ self.output.T
+        x = x + self._attention(query, keys, values) @ self.output.T
         normed = kernels.rms_norm(x, self.post_norm, c.norm_eps)
         gate = kernels.silu_gate(normed @ self.gate.T, normed @ self.up.T)
         return x + gate @ self.down.T

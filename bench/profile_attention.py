@@ -21,11 +21,11 @@ def profile(model, prompt, repeats):
     attention = _Layer._attention
     stage_seconds = []
 
-    def measure_attention(layer, query, keys, values, offset):
+    def measure_attention(layer, query, keys, values, *args):
         # Run the preceding lazy graph before timing attention itself.
         mx.eval(query, keys, values)
         start = time.perf_counter()
-        result = attention(layer, query, keys, values, offset)
+        result = attention(layer, query, keys, values, *args)
         mx.eval(result)
         stage_seconds.append(time.perf_counter() - start)
         return result
