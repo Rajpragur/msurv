@@ -1,4 +1,5 @@
 import mlx.core as mx
+import pytest
 
 from msurv.engine import Engine, Model, ModelConfig
 
@@ -61,3 +62,30 @@ def test_batch_matches_sequential():
     batched = Engine(model, use_prefix_cache=False).generate_batch(prompts, max_tokens=4)
     single = [Engine(model, use_prefix_cache=False).generate(p, max_tokens=4) for p in prompts]
     assert [r.tokens for r in batched] == [r.tokens for r in single]
+
+
+@pytest.mark.parametrize("chunk_sizes", [(1,) * 12, (9, 3)])
+def test_cached_forward_matches_full_prompt_logits(chunk_sizes):
+    model = Model(seed=0)
+    # Independent projections make the fixture sensitive to relative position.
+    # The synthetic model's default projections share a PRNG key.
+    for i, layer in enumerate(model.layers):
+        for j, name in enumerate(("wq", "wk", "wv", "wo")):
+            projection = getattr(layer, name)
+            key = mx.random.key(100 + i * 4 + j)
+            weight = mx.random.normal(projection.shape, key=key)
+            setattr(layer, name, weight / (model.config.dim ** 0.5))
+
+    tokens = [1, 9, 27, 4, 7, 55, 93, 12, 326, 670, 82, 101]
+    expected = model.forward(tokens)
+    cache = model.new_cache()
+    outputs = []
+    start = 0
+    for size in chunk_sizes:
+        outputs.append(model.forward(tokens[start : start + size], cache))
+        start += size
+    actual = mx.concatenate(outputs)
+
+    max_error = mx.max(mx.abs(expected - actual)).item()
+    assert max_error < 1e-5
+    assert mx.array_equal(mx.argmax(actual, axis=-1), mx.argmax(expected, axis=-1)).item()

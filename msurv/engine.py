@@ -38,8 +38,9 @@ class Layer:
         config = self.config
         normed = kernels.rms_norm(x, self.attn_norm)
 
-        q = kernels.rope(normed @ self.wq)
-        k = kernels.rope(normed @ self.wk)
+        offset = cache.length if cache is not None else 0
+        q = kernels._rope_at_offset(normed @ self.wq, 10000.0, offset)
+        k = kernels._rope_at_offset(normed @ self.wk, 10000.0, offset)
         v = normed @ self.wv
 
         if cache is not None:

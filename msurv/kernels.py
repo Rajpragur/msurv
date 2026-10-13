@@ -135,7 +135,7 @@ _ROPE = """
     uint half_dim = head_dim / 2;
     uint d = pair % half_dim;
     uint row = pair / half_dim;
-    uint pos = row % seq_len;
+    uint pos = offset + row % seq_len;
 
     float inv_freq = metal::fast::exp(-float(2 * d) / float(head_dim) * metal::log(theta));
     float angle = float(pos) * inv_freq;
@@ -172,7 +172,9 @@ _fused_norm_silu = _kernel(
     ["x", "weight", "up", "n_rows", "n_cols", "eps"],
     _HEADER,
 )
-_rope_kernel = _kernel("msurv_rope", _ROPE, ["x", "total_pairs", "head_dim", "seq_len", "theta"])
+_rope_kernel = _kernel(
+    "msurv_rope", _ROPE, ["x", "total_pairs", "head_dim", "seq_len", "theta", "offset"]
+)
 
 
 def _lanes_for(cols, cap=256):
@@ -257,6 +259,10 @@ def fused_norm_silu(x, weight, up, eps=1e-5):
 
 
 def rope(x, theta=10000.0):
+    return _rope_at_offset(x, theta, offset=0)
+
+
+def _rope_at_offset(x, theta, offset):
     seq_len, head_dim = x.shape
     total_pairs = seq_len * (head_dim // 2)
     group = min(256, total_pairs)
@@ -268,6 +274,7 @@ def rope(x, theta=10000.0):
             mx.array(head_dim, mx.uint32),
             mx.array(seq_len, mx.uint32),
             mx.array(theta, mx.float32),
+            mx.array(offset, mx.uint32),
         ],
         grid=(grid, 1, 1),
         threadgroup=(group, 1, 1),
