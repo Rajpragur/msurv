@@ -7,7 +7,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-from bench.checkpoint import MODEL_DIR, download, sha256
+from bench.checkpoint import MODEL_DIR, download, verify_gguf
 
 LLAMA_REVISION = "7347430f4466d4f55cfb841974ee64b80fc18d93"
 LLAMA_SOURCE = Path.home() / ".cache" / "msurv" / "tools" / f"llama.cpp-{LLAMA_REVISION[:9]}"
@@ -48,8 +48,11 @@ def main():
             args.converter_python, str(converter), str(directory),
             "--outtype", "f32", "--outfile", str(temporary),
         ], check=True)
+        digest = verify_gguf(temporary)
         temporary.replace(destination)
-    print(f"{destination}\nSHA-256 {sha256(destination)}")
+    else:
+        digest = verify_gguf(destination)
+    print(f"{destination}\nSHA-256 {digest}")
 
 
 if __name__ == "__main__":

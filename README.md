@@ -39,8 +39,9 @@ msurv prefill from **4,568.45 to 7,235.35 tok/s**
 **224.61 to 141.96 ms**. Median decode moved
 from 94.74 to 91.90 tok/s.
 The [baseline runs](bench/results/before.json) use the same harness.
-Both versions reproduce on their [recorded revisions](bench/results);
-run `make benchmark` on each revision with the dependencies below.
+To rerun the baseline, check out the `git_head` in `before.json` into a separate
+directory and call the prepared environment's Python with
+`-m bench.compare --output /tmp/msurv-before.json` from that checkout.
 
 ## Run it
 
@@ -50,12 +51,12 @@ Homebrew's `llama.cpp` installed:
 ```sh
 make setup
 make model
-make test
+.venv/bin/python -m bench.generate "The lighthouse keeper opened a notebook and"
 make benchmark
 ```
 
-`make model` downloads the pinned weights and tokenizer, verifies the main
-files with SHA-256, and converts the checkpoint outside the repository. Skip
+`make model` downloads the pinned weights and tokenizer, verifies each file with SHA-256, and converts the checkpoint outside
+the repository. The comparison verifies the resulting GGUF hash as well. Skip
 that target if the files are already prepared. `make test` runs the C++ and
 Python suites and the trained-checkpoint comparison. `make benchmark` writes
 `bench/results/checkpoint.json`. The independent original kernel benchmarks
@@ -116,3 +117,5 @@ so long decode copies old cache data. Prefix entries in the legacy engine have
 no eviction policy. These results cover one checkpoint, one machine and two
 fixed prompt lengths. They say nothing about serving concurrency or output
 quality on a benchmark corpus.
+
+The checkpoint has its own [Apache-2.0 model license](https://huggingface.co/HuggingFaceTB/SmolLM2-135M). This repository currently has no license file.

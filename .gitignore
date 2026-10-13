@@ -7,3 +7,9 @@ dist/
 .pytest_cache/
 .DS_Store
 cpp/build/
+
+# Local model assets and scratch benchmark output
+*.gguf
+*.safetensors
+*.safetensors.part
+bench/results/checkpoint.json

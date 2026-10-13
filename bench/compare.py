@@ -13,7 +13,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from bench.checkpoint import MODEL_DIR, REPO, REVISION, sha256, verify
+from bench.checkpoint import MODEL_DIR, REPO, REVISION, sha256, verify, verify_gguf
 
 ROOT = Path(__file__).resolve().parent.parent
 ENGINES = ("msurv", "mlx-lm", "llama.cpp")
@@ -180,9 +180,6 @@ def benchmark(args):
     if args.repeats < 1 or args.tokens < 2 or not 0 < args.short < args.long:
         raise SystemExit("require positive short < long, at least two generated tokens and one run")
     verify(args.model_dir)
-    if "llama.cpp" in args.engines and not args.gguf.is_file():
-        raise SystemExit(f"GGUF file not found: {args.gguf}")
-
     tokenizer = Tokenizer.from_file(str(args.model_dir / "tokenizer.json"))
     passage_ids = tokenizer.encode(PASSAGE, add_special_tokens=False).ids
     ids = passage_ids * ((args.long + len(passage_ids) - 1) // len(passage_ids))
@@ -210,7 +207,7 @@ def benchmark(args):
     with tempfile.TemporaryDirectory(prefix="msurv-bench-") as tmp:
         runner = Path(tmp) / "llama_runner"
         if "llama.cpp" in args.engines:
-            report["gguf_sha256"] = sha256(args.gguf)
+            report["gguf_sha256"] = verify_gguf(args.gguf)
             report["versions"]["llama.cpp"] = subprocess.check_output(
                 ["llama-cli", "--version"], text=True, stderr=subprocess.STDOUT,
             ).strip()
@@ -229,7 +226,7 @@ def benchmark(args):
                         raise RuntimeError(f"{engine} generated fewer tokens than requested")
                     report["runs"].append(result)
                     print(f"{case} {i + 1}/{args.repeats} {engine}: "
-                          f"{result['decode_tok_s']:.2f} decode tok/s", file=sys.stderr)
+                          f"{result['decode_tok_s']} decode tok/s", file=sys.stderr)
     report["summary"] = summarize(report["runs"], prompts, args.engines)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n")
