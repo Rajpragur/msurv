@@ -13,3 +13,4 @@ cpp/build/
 *.safetensors
 *.safetensors.part
 bench/results/checkpoint.json
+bench/results/prefix-session.json

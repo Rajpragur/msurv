@@ -1,6 +1,7 @@
 """Run or measure repeated local requests that share the same reference text."""
 
 import argparse
+import importlib.metadata
 import json
 import math
 import statistics
@@ -66,8 +67,10 @@ def benchmark(args, model, tokenizer):
     direct = _PromptSession(model, capacity_bytes=0)
     reused = _PromptSession(model, capacity_bytes=capacity)
     seed_question = question_ids(tokenizer, "Summarize what this project does.")
-    for session in (direct, reused):
-        session.generate(prefix, seed_question, max_tokens=2)
+    direct.generate(prefix, seed_question, max_tokens=2)
+    seed = reused.generate(prefix, seed_question, max_tokens=2)
+    if seed.cache_status == "bypass":
+        raise SystemExit("prefix exceeds the cache budget; increase --cache-mib or shorten --prefix-tokens")
     for suffix in suffixes:
         for session in (direct, reused):
             session.generate(prefix, suffix, max_tokens=2)
@@ -102,6 +105,12 @@ def benchmark(args, model, tokenizer):
         "git_dirty": bool(command_output("git", "status", "--porcelain", "--untracked-files=no")),
         "argv": [sys.executable, "-m", "bench.prefix_session", *sys.argv[1:]],
         "hardware": hardware(),
+        "mlx_version": importlib.metadata.version("mlx"),
+        "timing": (
+            "Wall time from validated token IDs to greedy first token, with the model loaded. "
+            "Each timed pair uses identical IDs and alternates cache-off and hit order. Both "
+            "paths warm up on each question; first-use samples start with empty stores."
+        ),
         "precision": "float32 weights and KV",
         "workload": "Different questions over the same repository notes, in one local process.",
         "fixture": f"{FIXTURE_REVISION}:README.md",
