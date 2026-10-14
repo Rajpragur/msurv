@@ -121,7 +121,7 @@ class _Llama:
     def new_cache(self):
         return [LayerCache() for _ in self.layers]
 
-    def forward(self, tokens, cache=None, *, last_only=False):
+    def _hidden(self, tokens, cache):
         ids = mx.array(tokens, dtype=mx.int32)
         if ids.ndim != 1 or ids.size == 0:
             raise ValueError("expected a nonempty sequence of token IDs")
@@ -131,6 +131,17 @@ class _Llama:
         x = self.embedding[ids]
         for i, layer in enumerate(self.layers):
             x = layer(x, cache[i] if cache is not None else None)
+        return x
+
+    def _prefill_cache(self, tokens):
+        cache = self.new_cache()
+        self._hidden(tokens, cache)
+        # Materialize only the layer state retained for future requests.
+        mx.eval(*(array for layer in cache for array in (layer.keys, layer.values)))
+        return cache
+
+    def forward(self, tokens, cache=None, *, last_only=False):
+        x = self._hidden(tokens, cache)
         if last_only:
             x = x[-1:]
         return kernels.rms_norm(x, self.norm, self.config.norm_eps) @ self.embedding.T
