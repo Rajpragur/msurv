@@ -24,9 +24,13 @@ def test_download_preserves_existing_asset_on_checksum_failure(tmp_path, monkeyp
     assert list(tmp_path.iterdir()) == [destination]
 
 
-def test_generation_reports_missing_assets_without_loading_model(tmp_path):
+@pytest.mark.parametrize(("module", "args"), [
+    ("bench.generate", ["Example prompt"]),
+    ("bench.prefix_session", []),
+])
+def test_generation_reports_missing_assets_without_loading_model(tmp_path, module, args):
     proc = subprocess.run(
-        [sys.executable, "-m", "bench.generate", "--model-dir", str(tmp_path), "Example prompt"],
+        [sys.executable, "-m", module, "--model-dir", str(tmp_path), *args],
         capture_output=True, text=True, check=False,
     )
     assert proc.returncode == 1

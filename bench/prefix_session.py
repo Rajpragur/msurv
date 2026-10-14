@@ -8,12 +8,8 @@ import statistics
 import sys
 from pathlib import Path
 
-from tokenizers import Tokenizer
-
 from bench.checkpoint import FILES, MODEL_DIR, REPO, REVISION, verify
 from bench.compare import command_output, hardware
-from msurv._llama import _load_checkpoint
-from msurv._session import _PromptSession
 
 FIXTURE_REVISION = "6d68d3acdfc895eb5a99356ae57b69d467133d12"
 QUESTIONS = (
@@ -60,6 +56,8 @@ def measure(session, prefix, suffix, max_tokens):
 
 
 def benchmark(args, model, tokenizer):
+    from msurv._session import _PromptSession
+
     text = command_output("git", "show", f"{FIXTURE_REVISION}:README.md")
     prefix = prefix_ids(tokenizer, text)[:args.prefix_tokens]
     suffixes = [question_ids(tokenizer, q) for q in QUESTIONS]
@@ -138,9 +136,11 @@ def benchmark(args, model, tokenizer):
     print(json.dumps(report["summary"], indent=2))
 
 
-def demo(args, model, tokenizer):
+def demo(args, model, tokenizer, context):
+    from msurv._session import _PromptSession
+
     session = _PromptSession(model, capacity_bytes=args.cache_mib * 1024**2)
-    prefix = prefix_ids(tokenizer, args.context.read_text())
+    prefix = prefix_ids(tokenizer, context)
     for question in args.question:
         result = session.generate(prefix, question_ids(tokenizer, question), max_tokens=args.tokens)
         print(question)
@@ -164,13 +164,26 @@ def main():
         parser.error("token and repeat counts must be positive, and cache capacity must be nonnegative")
     if bool(args.context) != bool(args.question) or any(not q.strip() for q in args.question or []):
         parser.error("the demo needs a context file and one or more nonempty questions")
-    verify(args.model_dir)
-    tokenizer = Tokenizer.from_file(str(args.model_dir / "tokenizer.json"))
-    model = _load_checkpoint(args.model_dir)
-    if args.context is None:
+    directory = args.model_dir.expanduser().resolve()
+    try:
+        verify(directory)
+        context = args.context.read_text(encoding="utf-8") if args.context is not None else None
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"{parser.prog}: {error}\n")
+
+    from tokenizers import Tokenizer
+
+    from msurv._llama import _load_checkpoint
+
+    tokenizer = Tokenizer.from_file(str(directory / "tokenizer.json"))
+    model = _load_checkpoint(directory)
+    if context is None:
         benchmark(args, model, tokenizer)
     else:
-        demo(args, model, tokenizer)
+        try:
+            demo(args, model, tokenizer, context)
+        except ValueError as error:
+            parser.exit(1, f"{parser.prog}: {error}\n")
 
 
 if __name__ == "__main__":
