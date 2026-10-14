@@ -1,19 +1,127 @@
 # msurv
 
-msurv runs a local SmolLM2 checkpoint on Apple silicon. The transformer uses MLX
-for matrix multiplication and attention, with custom Metal kernels for RMSNorm,
-rotary position embeddings and SiLU gating. A separate C++ library uses ARM NEON
-to run groupwise int8 and int4 matrix-vector products.
+A local inference engine for Apple silicon. When an app asks several questions
+about the same repo README, the document is identical across prompts. msurv
+keeps the document's attention keys and values (KV) so each new question can
+skip recomputing that prefix.
 
-## Results
+On an Apple M4, this cut median time to first token from **144.48 ms to 15.23 ms**
+for repeated questions over a 1,024-token prefix. All **30/30 paired requests**
+produced identical 12-token greedy continuations. [Raw timings and token IDs](bench/results/prefix-m4.json)
 
-Median of 5 runs per row on an Apple M4, 16 GiB, macOS 27.0
-(26A5378j), on battery. Every backend uses the same
-[SmolLM2-135M checkpoint revision](https://huggingface.co/HuggingFaceTB/SmolLM2-135M/tree/93efa2f097d58c2a74874c7e644dbc9b0cee75a2),
-float32 weights and KV cache, identical prompt token IDs and
-32 greedy tokens. MLX 0.32.5 and MLX-LM 0.32.2
-use the Metal device. llama.cpp b10090 (7347430f4) loads a locally converted
-float32 GGUF and offloads all layers to Metal.
+## Try it locally
+
+Run these commands from a Git checkout on Apple silicon with macOS 27,
+Python 3.12, CMake and the Xcode command line tools.
+
+```sh
+make setup PYTHON=python3.12
+.venv/bin/python -m bench.checkpoint
+.venv/bin/python -m bench.prefix_session --context README.md --cache-mib 128 \
+  --question 'What is the cache budget?' \
+  --question 'When does reuse help?'
+```
+
+The checkpoint command downloads and verifies the pinned SmolLM2-135M files in
+`~/.cache/msurv`. Both demo questions run locally in one process with a shared
+prefix. The first prints `miss` and the second prints `hit`, along with the
+number of reused tokens and time to first token. The demo uses the full file.
+Its short base-model completions are for exercising the inference path. The
+benchmark measures latency and greedy output parity. Answer accuracy is
+outside its scope. [Checkpoint revision](https://huggingface.co/HuggingFaceTB/SmolLM2-135M/tree/93efa2f097d58c2a74874c7e644dbc9b0cee75a2)
+
+## Repeated-document benchmark
+
+```sh
+.venv/bin/python -m bench.prefix_session --output /tmp/msurv-prefix.json
+```
+
+The harness takes 1,024 prefix tokens from a version of this README pinned in
+Git history and appends one of six distinct questions. Each of the 30 pairs
+uses identical input IDs with the cache disabled and with a warm prefix hit,
+alternating which runs first. Both paths use the same loaded SmolLM2-135M checkpoint,
+float32 weights and KV, and generate 12 greedy IDs. Time to first token (TTFT)
+starts after tokenization and input validation and ends at greedy token
+selection. The run used MLX 0.32.5 on an Apple M4 with 16 GiB on AC power.
+[Benchmark harness](bench/prefix_session.py) · [Run metadata and samples](bench/results/prefix-m4.json)
+
+| Cache state | Requests | Median TTFT | p95 TTFT | Median time for 12 IDs |
+| --- | ---: | ---: | ---: | ---: |
+| Disabled | 30 | 144.48 ms | 157.19 ms | 260.90 ms |
+| Warm hit | 30 | 15.23 ms | 17.31 ms | 128.89 ms |
+| First use (empty store) | 6 | 155.18 ms | 187.51 ms | 275.45 ms |
+
+Each first-use sample includes prefill and cache admission with the model
+already loaded. All six first-use sequences also matched the cache-disabled
+outputs. The table uses nearest-rank p95. With six samples it is the maximum. The saved prefix occupied **45 MiB of KV tensor payload** under a
+**64 MiB** budget. That budget applies to retained KV payload only. The model,
+MLX allocations and request-local KV also contribute to process memory.
+
+## How reuse works
+
+```text
+Reference IDs ──→ prefill on miss ──→ per-layer prefix KV (bounded LRU)
+                                            │
+Question IDs ──→ embeddings → Q/K/V → RoPE + grouped attention
+                                              ↓
+                              feed-forward block → vocabulary logits → greedy ID
+                                                                    ↳ next decode step
+```
+
+- Each cache key is the exact tuple of token IDs in the supplied prefix. The
+  first request materializes the per-layer keys and values and saves them.
+  A hit skips prefix prefill and the new question still attends to the cached
+  prefix. Question and generated-token state live only for the current request.
+- Requests get their own cache handles pointing to the saved arrays. Appending
+  replaces the arrays on those handles, so the next question starts with the
+  original prefix. Rotary position embeddings (RoPE) rotate queries and keys
+  by token position so attention can encode relative order. New queries and
+  keys start at the cached length.
+- Least-recently-used entries are evicted to stay within the KV byte budget.
+  Prefixes that exceed the budget run through ordinary prefill and leave
+  existing entries in the cache. The session is private to one loaded model
+  and handles requests sequentially.
+  [Session implementation](msurv/_session.py) · [Reuse and eviction tests](tests/test_prompt_session.py)
+
+The transformer runs MLX matrix multiplications and fused grouped-query
+attention on Metal, with custom Metal kernels for RMSNorm, RoPE and SiLU
+gating. Grouped-query attention shares KV heads and fused attention avoids
+materializing the full score matrix during prefill. The supported checkpoint
+uses tied embeddings and the SmolLM2 Llama layout. The current KV cache grows by
+concatenation, which copies earlier state during long decode.
+[Checkpoint inference](msurv/_llama.py) · [Metal kernels](msurv/kernels.py)
+
+## Correctness and numerical error
+
+```sh
+make test
+.venv/bin/python -m bench.analyze_errors --output /tmp/msurv-errors.json
+```
+
+`make test` runs the C++ and Python suites and compares a trained checkpoint
+against MLX-LM. The error study matched **128/128** freely generated greedy IDs
+and **306/306** sampled top-1 decisions with fixed histories on two fixtures
+with prompts up to 2,048 tokens. It measures logit and next-token loss deltas
+across full prefill, chunked prefill and cached decode. The comparisons cover
+one checkpoint and a fixed set of inputs. [Error study](bench/results/error-analysis.json)
+
+A separate C++ library implements groupwise int8 and int4 matvecs with ARM
+NEON. The Python int8 wrapper validates vector shape before calling C++ and
+allocates scratch per call. Across 21 trained projections and eight sampled
+activations per projection, the peak relative L2 error was **8.346%** on a
+value projection in layer 29. These measurements isolate matvec error. The
+checkpoint generation path uses float32 throughout. [Projection results](bench/results/error-analysis.json) · [Native wrapper](msurv/quantized.py)
+
+## Fresh-cache engine comparison
+
+This separate run used an Apple M4 with 16 GiB, macOS 27.0 (26A5378j), on
+battery. Each engine used the same pinned checkpoint, float32 weights and KV,
+identical prompt IDs and 32 greedy tokens. Each of the five runs per row loaded
+and warmed the model in a fresh process, then timed with a fresh KV cache.
+Prefill ends at first-token logits, TTFT at greedy selection of the first ID,
+and decode covers the remaining 31 IDs. Peak process footprint includes model
+load and warmup. All engines returned the same greedy IDs for these prompts.
+[Versions, commands and samples](bench/results/after.json)
 
 | Prompt tokens | Engine | Prefill tok/s | Decode tok/s | TTFT ms | Peak process footprint GiB |
 | ---: | :--- | ---: | ---: | ---: | ---: |
@@ -24,98 +132,27 @@ float32 GGUF and offloads all layers to Metal.
 | 1,024 | mlx-lm | 7,571.02 | 114.31 | 135.62 | 1.74 |
 | 1,024 | llama.cpp | 7,236.77 | 66.32 | 141.52 | 0.85 |
 
-Each run starts a fresh process, loads the model and warms it with the same
-prompt. Timing starts with a fresh KV cache and input IDs ready. **Prefill**
-processes the prompt and produces first-token logits. **TTFT** ends when greedy
-selection returns an ID. **Decode** counts the remaining generated IDs and
-starts at the first ID. Memory is the macOS process high-water footprint and
-includes load and warmup. Exact commands, token IDs, individual runs and hashes
-are in [after.json](bench/results/after.json). All engines returned the same
-greedy IDs on these benchmark prompts.
+On the 1,024-token prompt, switching msurv to MLX's fused attention moved
+median prefill from 4,568.45 to 7,235.35 tok/s and median TTFT from 224.61 to
+141.96 ms. Median decode moved from 94.74 to 91.90 tok/s.
+[Baseline runs](bench/results/before.json) · [Attention profile](bench/results/profile-after.json)
 
-On the 1,024-token prompt, switching to MLX's fused attention increased median
-msurv prefill from **4,568.45 to 7,235.35 tok/s**
-(1.58×) and reduced TTFT from
-**224.61 to 141.96 ms**. Median decode moved
-from 94.74 to 91.90 tok/s.
-The [baseline runs](bench/results/before.json) use the same harness.
-To rerun the baseline, check out the `git_head` in `before.json` into a separate
-directory and call the prepared environment's Python with
-`-m bench.compare --output /tmp/msurv-before.json` from that checkout.
+With Homebrew's `llama.cpp` installed, run `make model` to prepare the matching
+float32 GGUF using the pinned converter, then `make benchmark` to run all three
+engines. GGUF packages the same weights and tokenizer metadata for llama.cpp.
+The harness verifies the GGUF checksum and writes `bench/results/checkpoint.json`.
+The raw results keep the source IDs recorded during measurement. Use the
+equivalent published revisions below to reproduce those runs. From a separate
+checkout and the same prepared Python environment, run `python -m bench.compare`
+for the engine comparison or `python -m bench.profile_attention` for the profile.
 
-## Run it
+| Experiment | Published revision |
+| --- | --- |
+| Unfused engine comparison | [`404101b572`](https://github.com/Rajpragur/msurv/commit/404101b572710d6083f219a325bb7d48e82df1b1) |
+| Unfused attention runtime with profiler | [`f7d4361468`](https://github.com/Rajpragur/msurv/commit/f7d436146827376650ecc795ebeb539a3d1de5d4) |
+| Fused engine comparison and profile | [`9169712b64`](https://github.com/Rajpragur/msurv/commit/9169712b642324fcf08000d31d75feccca721110) |
+| Repeated-document benchmark runtime | [`572e716c15`](https://github.com/Rajpragur/msurv/commit/572e716c15906ec39bd08d9315d55555a628a11c) |
+| Pinned README used as the prefix fixture | [`6d68d3acdf`](https://github.com/Rajpragur/msurv/commit/6d68d3acdfc895eb5a99356ae57b69d467133d12) |
 
-On Apple silicon with macOS 27, Python 3.12, Xcode command-line tools, CMake and
-Homebrew's `llama.cpp` installed:
-
-```sh
-make setup
-make model
-.venv/bin/python -m bench.generate "The lighthouse keeper opened a notebook and"
-make benchmark
-```
-
-`make model` downloads the pinned weights and tokenizer, verifies each file with SHA-256, and converts the checkpoint outside
-the repository. The comparison verifies the resulting GGUF hash as well. Skip
-that target if the files are already prepared. `make test` runs the C++ and
-Python suites and the trained-checkpoint comparison. `make benchmark` writes
-`bench/results/checkpoint.json`. The independent original kernel benchmarks
-are `.venv/bin/python bench/run.py --output /tmp/msurv-kernels.json` and
-`./cpp/build/bench_quant`.
-
-## How inference works
-
-```text
-token IDs → embeddings
-           → each transformer block:
-             RMSNorm → Q/K/V → RoPE on Q/K → grouped attention → residual
-                                 │                    ↑
-                                 └── K/V cache ───────┘
-             RMSNorm → gate and up projections → SiLU gate → down projection → residual
-           → final norm → tied vocabulary projection → greedy token ID
-```
-
-- **RoPE** rotates each query and key according to token position so their dot
-  product depends on relative position. A cached key is already rotated. New
-  queries and keys start at the cached length, including when a reused prefix
-  is followed by several new input tokens.
-- **KV cache** stores keys and values from earlier tokens for each layer.
-  Decode saves the work of projecting those tokens again, while attention still
-  reads the relevant cached entries. The synthetic engine also supports
-  request-prefix reuse through a linear scan of prior prompts.
-- **Grouped-query attention** lets several query heads share one key/value
-  head. The cache stores only the shared heads. The fused attention path
-  handles the causal mask and softmax without writing the full score matrix
-  for long prefill. The [profile](bench/results/profile-before.json) and its
-  [rerun](bench/results/profile-after.json) isolate the attention stage with
-  GPU synchronization. Use `python -m bench.profile_attention` in the
-  project environment. The synchronization changes scheduling, so the table
-  uses the separate end-to-end timing harness.
-- **GGUF** packages the weights and model/tokenizer metadata for llama.cpp.
-  It can contain different precisions. The benchmark converts the same weights
-  into float32 GGUF to hold precision constant across backends.
-
-## Correctness and limits
-
-On the checked-in [reference fixtures](bench/results/reference.json), msurv
-matched MLX-LM on **48/48** freely generated greedy tokens.
-The maximum cached-versus-reference absolute logit difference was
-**0.000251770**, measured with fixed token histories. The script also
-reports fixture perplexity from teacher-forced next-token loss. It checks
-full prompt, chunked prefill, single-token decode and shared-prefix generation.
-
-The separate NEON int8 experiment used the first trained query projection and
-a real input activation. It measured **0.277% relative L2 matvec
-error** against float32. The stored weight and scale sizes in that report
-exclude activations and process memory. End-to-end inference in the benchmark
-uses float32 MLX matmuls. The fused RMSNorm/SiLU sample is a standalone kernel;
-the actual feed-forward block has projections between those operations.
-
-The checkpoint path supports the local, tied-embedding Llama layout used by
-SmolLM2. It handles one sequence at a time. The KV cache grows by concatenation,
-so long decode copies old cache data. Prefix entries in the legacy engine have
-no eviction policy. These results cover one checkpoint, one machine and two
-fixed prompt lengths. They say nothing about serving concurrency or output
-quality on a benchmark corpus.
-
-The checkpoint has its own [Apache-2.0 model license](https://huggingface.co/HuggingFaceTB/SmolLM2-135M). This repository currently has no license file.
+The checkpoint is Apache-2.0 licensed. This repository currently has no license
+file. [Checkpoint license](https://huggingface.co/HuggingFaceTB/SmolLM2-135M)
