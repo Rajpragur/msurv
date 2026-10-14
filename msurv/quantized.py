@@ -38,8 +38,6 @@ class QuantizedLinear:
             weights.ravel(), self.rows, self.cols, self.weights, self.scales
         )
 
-        self._vector_scratch = np.empty(self.cols, dtype=np.int8)
-        self._scale_scratch = np.empty(self.groups, dtype=np.float32)
         self.threads = threads if threads is not None else self._library.msurv_suggested_threads(
             self.rows, self.cols
         )
@@ -76,8 +74,15 @@ class QuantizedLinear:
         return self.weights.nbytes + self.scales.nbytes
 
     def __call__(self, vector):
-        vector = np.ascontiguousarray(vector, dtype=np.float32)
+        vector = np.asarray(vector, dtype=np.float32)
+        if vector.shape != (self.cols,):
+            raise ValueError(f"expected an input vector of shape ({self.cols},), got {vector.shape}")
+        vector = np.ascontiguousarray(vector)
         out = np.empty(self.rows, dtype=np.float32)
+
+        # ctypes can release the GIL while native code writes these buffers.
+        vector_scratch = np.empty(self.cols, dtype=np.int8)
+        scale_scratch = np.empty(self.groups, dtype=np.float32)
 
         self._library.msurv_matvec(
             self.weights,
@@ -86,8 +91,8 @@ class QuantizedLinear:
             self.cols,
             vector,
             out,
-            self._vector_scratch,
-            self._scale_scratch,
+            vector_scratch,
+            scale_scratch,
             self.threads,
         )
         return out
