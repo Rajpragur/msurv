@@ -24,7 +24,9 @@ jobs:
           cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release
           cmake --build cpp/build --parallel
           ctest --test-dir cpp/build --output-on-failure
-      - name: Test the NumPy bridge without requiring a GPU or checkpoint
+      - name: Test Python entry points without a GPU or checkpoint
+        env:
+          MSURV_LIBRARY: ${{ github.workspace }}/cpp/build/libmsurv_quant.dylib
         run: |
           python -m pip install numpy pytest
-          python -m pytest -q -rs tests/test_quantized.py
+          python -m pytest -q -rs tests/test_quantized.py tests/test_bench_entrypoints.py

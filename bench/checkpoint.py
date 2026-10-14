@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import shutil
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -37,8 +38,10 @@ def verify(directory):
 
 
 def verify_gguf(path):
-    if not path.is_file() or sha256(path) != GGUF_SHA256:
-        raise ValueError(f"expected the pinned float32 GGUF at {path}; run make model")
+    if not path.is_file():
+        raise ValueError(f"missing pinned float32 GGUF at {path}; run make model")
+    if sha256(path) != GGUF_SHA256:
+        raise ValueError(f"GGUF checksum mismatch at {path}; move it aside before running make model")
     return GGUF_SHA256
 
 
@@ -49,12 +52,13 @@ def download(directory):
         if destination.is_file() and sha256(destination) == expected:
             continue
         url = f"https://huggingface.co/{REPO}/resolve/{REVISION}/{filename}"
-        temporary = destination.with_suffix(destination.suffix + ".part")
-        with urllib.request.urlopen(url, timeout=60) as response, temporary.open("wb") as output:
-            shutil.copyfileobj(response, output, length=1024 * 1024)
-        if sha256(temporary) != expected:
-            raise ValueError(f"invalid SHA-256 for {filename}")
-        temporary.replace(destination)
+        with tempfile.TemporaryDirectory(prefix=".checkpoint-", dir=directory) as staging:
+            temporary = Path(staging) / filename
+            with urllib.request.urlopen(url, timeout=60) as response, temporary.open("wb") as output:
+                shutil.copyfileobj(response, output, length=1024 * 1024)
+            if sha256(temporary) != expected:
+                raise ValueError(f"invalid SHA-256 for {filename}")
+            temporary.replace(destination)
     verify(directory)
 
 
@@ -62,8 +66,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-dir", type=Path, default=MODEL_DIR)
     args = parser.parse_args()
-    download(args.model_dir)
-    print(args.model_dir)
+    directory = args.model_dir.expanduser().resolve()
+    try:
+        download(directory)
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"{parser.prog}: {error}\n")
+    print(directory)
 
 
 if __name__ == "__main__":
